@@ -1682,6 +1682,28 @@
             box-shadow: 0 8px 20px color-mix(in srgb, var(--color-brand) 16%, transparent);
         }
 
+        .month-start-btn {
+            min-height: 46px;
+            margin-top: 0.55rem !important;
+            border: 1px solid var(--color-border);
+            border-radius: 16px;
+            background: transparent !important;
+            color: var(--color-text-primary) !important;
+            font-size: 0.84rem;
+            font-weight: 650;
+            box-shadow: none !important;
+        }
+
+        .month-start-btn:hover,
+        .month-start-btn:focus-visible {
+            border-color: color-mix(in srgb, var(--color-brand) 45%, var(--color-border));
+            background: color-mix(in srgb, var(--color-brand) 8%, transparent) !important;
+        }
+
+        body.light-mode .month-start-btn {
+            color: var(--color-text-primary) !important;
+        }
+
         @media (max-width: 390px) {
             .allowance-items {
                 grid-template-columns: minmax(0, 1fr);
@@ -4209,6 +4231,12 @@
 
                     </button>
 
+                    <button class="save-btn month-start-btn" id="startNewMonthBtn" type="button"
+                        onclick="startNewBudgetMonth()">
+                        <i class="fa-solid fa-calendar-plus" aria-hidden="true"></i>
+                        Start new month
+                    </button>
+
                     <button class="week-dev-action" id="fastForwardWeekBtn" type="button"
                         onclick="fastForwardToWeekEnd()">
                         <i class="fa-solid fa-forward" aria-hidden="true"></i>
@@ -6170,6 +6198,12 @@
         function createBudgetWeek(weekNumber, startTimestamp, template = {}) {
             const maxPersonal = Math.max(0, Number(template.maxPersonal ?? 0) || 0);
             const maxCar = Math.max(0, Number(template.maxCar ?? 0) || 0);
+            const personal = Math.max(0, Number(template.personal ?? maxPersonal) || 0);
+            const car = Math.max(0, Number(template.car ?? maxCar) || 0);
+            const funded = personal + car > 0 || maxPersonal + maxCar > 0;
+            const timerStartedAt = template.timerStartedAt === null
+                ? null
+                : (template.timerStartedAt || (funded ? new Date(startTimestamp).toISOString() : null));
 
             return {
                 ...template,
@@ -6178,15 +6212,36 @@
                 startDate: new Date(startTimestamp).toISOString(),
                 endDate: new Date(startTimestamp + WEEK_DURATION_MS).toISOString(),
                 isClosed: false,
-                personal: Math.max(0, Number(template.personal ?? maxPersonal) || 0),
-                car: Math.max(0, Number(template.car ?? maxCar) || 0),
+                personal,
+                car,
                 maxPersonal,
                 maxCar,
                 saved: Math.max(0, Number(template.saved) || 0),
                 days: 7,
                 isInitialized: template.isInitialized !== false,
+                timerStartedAt,
                 status: 'pending'
             };
+        }
+
+        function isWeekFunded(week) {
+            if (!week) return false;
+            return toIntegerAmount(week.personal) + toIntegerAmount(week.car) > 0
+                || toIntegerAmount(week.maxPersonal) + toIntegerAmount(week.maxCar) > 0;
+        }
+
+        function isWeekTimerRunning(week) {
+            return Boolean(week && !week.isClosed && week.timerStartedAt);
+        }
+
+        function armWeekTimer(week, now = Date.now()) {
+            if (!week || week.isClosed || week.timerStartedAt) return false;
+            if (!isWeekFunded(week)) return false;
+            week.timerStartedAt = new Date(now).toISOString();
+            week.startDate = week.timerStartedAt;
+            week.endDate = new Date(now + WEEK_DURATION_MS).toISOString();
+            week.days = 7;
+            return true;
         }
 
         function createInitialWeeks(count = 4, startTimestamp = getInitialWeekStart()) {
@@ -6258,7 +6313,7 @@
                     .map(item => [item.name.toLocaleLowerCase(), item])
             ).values()];
             budgetState.archivedMonths = Array.isArray(budgetState.archivedMonths)
-                ? budgetState.archivedMonths.filter(month => month && /^\d{4}-\d{2}$/.test(month.id))
+                ? budgetState.archivedMonths.filter(month => month && isArchiveId(month.id))
                 : [];
             budgetState.activeMonthId = /^\d{4}-\d{2}$/.test(budgetState.activeMonthId || '')
                 ? budgetState.activeMonthId
@@ -6450,12 +6505,30 @@
             return `${safeDate.getFullYear()}-${String(safeDate.getMonth() + 1).padStart(2, '0')}`;
         }
 
+        function isArchiveId(id) {
+            return /^\d{4}-\d{2}(?:-manual-\d+)?$/.test(String(id || ''));
+        }
+
+        function getArchiveBaseMonthId(archiveId) {
+            return String(archiveId || '').replace(/-manual-\d+$/, '');
+        }
+
         function getMonthName(monthId) {
-            const [year, month] = monthId.split('-').map(Number);
+            const baseId = getArchiveBaseMonthId(monthId);
+            const [year, month] = baseId.split('-').map(Number);
             return new Date(year, month - 1, 1).toLocaleDateString('en-US', {
                 month: 'long',
                 year: 'numeric'
             });
+        }
+
+        function getArchiveDisplayName(archiveId) {
+            const name = getMonthName(archiveId);
+            const manualMatch = String(archiveId || '').match(/-manual-(\d+)$/);
+            if (!manualMatch) return name;
+            const endedAt = new Date(Number(manualMatch[1]));
+            if (Number.isNaN(endedAt.getTime())) return `${name} (manual close)`;
+            return `${name} (ended ${endedAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })})`;
         }
 
         function escapeHTML(value) {
@@ -6560,7 +6633,7 @@
 
             return {
                 id: monthId,
-                monthName: getMonthName(monthId),
+                monthName: getArchiveDisplayName(monthId),
                 totalIncome,
                 totalSpent,
                 totalSaved: savingsTransfers + closedWeekSavings,
@@ -6571,6 +6644,79 @@
                     archivedAt: new Date().toISOString()
                 })),
                 createdAt: new Date().toISOString()
+            };
+        }
+
+        function compileBudgetPeriodArchive(archiveId, sourceTransactions, now = Date.now()) {
+            const monthTransactions = sortTransactionsByDate(
+                sourceTransactions.map(transaction => normalizeTransaction(transaction))
+            );
+            const spendingByCategory = {};
+            const spendingByPriority = {
+                primary: 0,
+                secondary: 0,
+                nonEssential: 0
+            };
+            let totalSpent = 0;
+
+            monthTransactions.forEach(transaction => {
+                const amount = Math.max(0, toIntegerAmount(transaction.amount));
+                if (!isSpendingTransaction(transaction)) return;
+                totalSpent += amount;
+                const items = getArchiveItems(transaction);
+                const baseShare = Math.floor(amount / items.length);
+                let remainder = amount - (baseShare * items.length);
+
+                items.forEach(item => {
+                    const allocatedAmount = baseShare + (remainder > 0 ? 1 : 0);
+                    remainder = Math.max(0, remainder - 1);
+                    const category = item.name || 'Other';
+                    const priority = item.priority || inferArchivePriority(category);
+                    if (!spendingByCategory[category]) {
+                        spendingByCategory[category] = {
+                            amountSpent: 0,
+                            percentage: 0,
+                            transactionCount: 0
+                        };
+                    }
+                    spendingByCategory[category].amountSpent += allocatedAmount;
+                    spendingByCategory[category].transactionCount += 1;
+                    if (priority === 'primary') spendingByPriority.primary += allocatedAmount;
+                    else if (priority === 'non-essential') spendingByPriority.nonEssential += allocatedAmount;
+                    else spendingByPriority.secondary += allocatedAmount;
+                });
+            });
+
+            Object.values(spendingByCategory).forEach(category => {
+                category.percentage = totalSpent
+                    ? Number(((category.amountSpent / totalSpent) * 100).toFixed(1))
+                    : 0;
+            });
+
+            const savingsTransfers = monthTransactions
+                .filter(transaction => String(transaction.category || '').startsWith('box_'))
+                .reduce((sum, transaction) => sum + Math.max(0, toIntegerAmount(transaction.amount)), 0);
+            const closedWeekSavings = (budgetState.weeks || [])
+                .filter(week => week.isClosed || week.closedAt)
+                .reduce((sum, week) => sum + Math.max(0, toIntegerAmount(week.saved)), 0);
+            const baseMonthId = getArchiveBaseMonthId(archiveId);
+            const totalIncome = (budgetState.salaryHistory || [])
+                .filter(salary => salary && getMonthId(salary.date || salary.createdAt) === baseMonthId)
+                .reduce((sum, salary) => sum + Math.max(0, toIntegerAmount(salary.amount)), 0);
+
+            return {
+                id: archiveId,
+                monthName: getArchiveDisplayName(archiveId),
+                totalIncome,
+                totalSpent,
+                totalSaved: savingsTransfers + closedWeekSavings,
+                spendingByCategory,
+                spendingByPriority,
+                transactions: monthTransactions.map(transaction => ({
+                    ...transaction,
+                    archivedAt: new Date(now).toISOString()
+                })),
+                createdAt: new Date(now).toISOString()
             };
         }
 
@@ -6675,7 +6821,7 @@
                     <button type="button" class="archive-card" data-archive-id="${archive.id}">
                         <div class="archive-card-header">
                             <div>
-                                <div class="archive-card-title">${escapeHTML(archive.monthName)}</div>
+                                <div class="archive-card-title">${escapeHTML(archive.monthName || getArchiveDisplayName(archive.id))}</div>
                                 <div class="archive-card-total">${formatIQD(archive.totalSpent)}</div>
                             </div>
                             <i class="fa-solid fa-chevron-right text-muted" aria-hidden="true"></i>
@@ -6799,7 +6945,9 @@
 
             const activeWeek = getActiveWeek();
 
-            if (!activeWeek || activeWeek.isClosed || now < Date.parse(activeWeek.endDate)) return false;
+            if (!activeWeek || activeWeek.isClosed) return false;
+            if (!isWeekTimerRunning(activeWeek)) return false;
+            if (now < Date.parse(activeWeek.endDate)) return false;
 
             expireActiveWeek(activeWeek, now);
 
@@ -6962,8 +7110,14 @@
             if (countdown && viewedWeek) {
                 if (viewedWeek.isClosed) {
                     countdown.innerText = 'Week closed';
+                } else if (viewedWeek.id === activeWeek?.id && !isWeekTimerRunning(viewedWeek)) {
+                    countdown.innerText = isWeekFunded(viewedWeek)
+                        ? 'Ready — timer will start shortly'
+                        : 'Waiting for budget — timer paused';
                 } else if (viewedWeek.id === activeWeek?.id) {
                     countdown.innerText = `${formatCountdown(Date.parse(viewedWeek.endDate) - now)} remaining`;
+                } else if (!isWeekTimerRunning(viewedWeek) && !isWeekFunded(viewedWeek)) {
+                    countdown.innerText = 'Starts when this week is funded';
                 } else {
                     countdown.innerText = `Starts in ${formatCountdown(Date.parse(viewedWeek.startDate) - now)}`;
                 }
@@ -6979,7 +7133,8 @@
             }
             if (endWeekButton) {
                 endWeekButton.style.display =
-                    viewedWeek && activeWeek && viewedWeek.id === activeWeek.id && !activeWeek.isClosed
+                    viewedWeek && activeWeek && viewedWeek.id === activeWeek.id
+                    && !activeWeek.isClosed && isWeekTimerRunning(activeWeek)
                         ? 'block'
                         : 'none';
             }
@@ -7258,7 +7413,9 @@
 
 
 
-                        let statusText = isCurrent ? 'Active' : week.isClosed ? 'Closed' : 'Upcoming';
+                        let statusText = isCurrent
+                            ? (isWeekTimerRunning(week) ? 'Active' : 'Paused')
+                            : week.isClosed ? 'Closed' : 'Upcoming';
 
 
 
@@ -7280,19 +7437,22 @@
                         const totalDaysForThisWeek = week.days || 7;
 
                         let daysRemaining = totalDaysForThisWeek;
+                        let daysLabel = `${daysRemaining} day${daysRemaining === 1 ? '' : 's'} left`;
 
 
 
-                        if (isCurrent) {
+                        if (week.isClosed) {
+                            daysRemaining = 0;
+                            daysLabel = 'Ended';
+                        } else if (isCurrent && !isWeekTimerRunning(week)) {
+                            daysLabel = 'Timer paused';
+                        } else if (isCurrent) {
 
                             const now = new Date().getTime();
 
                             const remainingMs = Math.max(0, Date.parse(week.endDate) - now);
                             daysRemaining = Math.ceil(remainingMs / (1000 * 60 * 60 * 24));
-
-                        } else if (week.isClosed) {
-
-                            daysRemaining = 0;
+                            daysLabel = `${daysRemaining} day${daysRemaining === 1 ? '' : 's'} left`;
 
                         }
 
@@ -7309,7 +7469,7 @@
                                     <div class="week-card-meta">
                                         <span class="week-days-pill">
                                             <i class="fa-regular fa-calendar" aria-hidden="true"></i>
-                                            ${week.isClosed ? 'Ended' : `${daysRemaining} day${daysRemaining === 1 ? '' : 's'} left`}
+                                            ${daysLabel}
                                         </span>
                                         ${isCurrent ? `
                                             <button type="button" class="week-edit-btn"
@@ -8234,6 +8394,10 @@
                             week.maxPersonal = (week.maxPersonal || 0) + personal;
 
                             week.maxCar = (week.maxCar || 0) + car;
+
+                            if (week.id === budgetState.currentActiveWeekId) {
+                                armWeekTimer(week);
+                            }
 
                             
 
@@ -9524,6 +9688,11 @@
                             week.maxCar = c;
                             week.car = Math.max(0, week.maxCar - carSpent);
                             week.days = 7;
+                            if (!isWeekFunded(week)) {
+                                week.timerStartedAt = null;
+                            } else {
+                                armWeekTimer(week);
+                            }
                             persistBudgetState();
                             updateUI();
 
@@ -9692,35 +9861,44 @@
             let nextWeek = budgetState.weeks[closedIndex + 1];
 
             if (!nextWeek) {
-                const weeklyLimit = Math.max(0, toIntegerAmount(budgetState.weeklyLimit));
                 nextWeek = createBudgetWeek(
                     closedWeek.weekNumber + 1,
-                    Date.parse(closedWeek.endDate),
+                    Date.parse(closedWeek.endDate) || Date.now(),
                     {
-                        maxPersonal: Math.floor(weeklyLimit / 2),
-                        maxCar: weeklyLimit - Math.floor(weeklyLimit / 2)
+                        maxPersonal: 0,
+                        maxCar: 0,
+                        personal: 0,
+                        car: 0,
+                        timerStartedAt: null,
+                        isInitialized: true
                     }
                 );
                 budgetState.weeks.push(nextWeek);
             }
 
             if (nextWeek.isInitialized === false) {
-                const weeklyLimit = Math.max(0, toIntegerAmount(budgetState.weeklyLimit));
-                nextWeek.maxPersonal = Math.floor(weeklyLimit / 2);
-                nextWeek.maxCar = weeklyLimit - nextWeek.maxPersonal;
-                nextWeek.personal = nextWeek.maxPersonal;
-                nextWeek.car = nextWeek.maxCar;
+                nextWeek.maxPersonal = 0;
+                nextWeek.maxCar = 0;
+                nextWeek.personal = 0;
+                nextWeek.car = 0;
                 nextWeek.isInitialized = true;
             }
 
-            nextWeek.startDate = closedWeek.endDate;
-            nextWeek.endDate = new Date(Date.parse(nextWeek.startDate) + WEEK_DURATION_MS).toISOString();
             nextWeek.isClosed = false;
+            nextWeek.status = 'pending';
+            if (!isWeekFunded(nextWeek)) {
+                nextWeek.timerStartedAt = null;
+                const anchor = Date.parse(closedWeek.endDate) || Date.now();
+                nextWeek.startDate = new Date(anchor).toISOString();
+                nextWeek.endDate = new Date(anchor + WEEK_DURATION_MS).toISOString();
+            }
             for (let index = closedIndex + 2; index < budgetState.weeks.length; index += 1) {
                 const previousWeek = budgetState.weeks[index - 1];
                 const futureWeek = budgetState.weeks[index];
+                if (isWeekTimerRunning(futureWeek)) continue;
                 futureWeek.startDate = previousWeek.endDate;
                 futureWeek.endDate = new Date(Date.parse(futureWeek.startDate) + WEEK_DURATION_MS).toISOString();
+                if (!isWeekFunded(futureWeek)) futureWeek.timerStartedAt = null;
             }
             return nextWeek;
         }
@@ -9738,6 +9916,7 @@
             const nextWeek = ensureFollowingWeek(week);
             budgetState.currentActiveWeekId = nextWeek.id;
             budgetState.viewedWeekId = nextWeek.id;
+            armWeekTimer(nextWeek, now);
 
             if (!budgetState.pendingRollovers.some(item => item.fromWeekId === week.id)) {
                 budgetState.pendingRollovers.push({
@@ -9750,8 +9929,13 @@
                 });
             }
 
+            if (remaining <= 0) {
+                budgetState.pendingRollovers = budgetState.pendingRollovers.filter(item => item.fromWeekId !== week.id);
+                week.rolloverDestination = 'none';
+            }
+
             persistBudgetState();
-            setTimeout(showPendingRolloverPrompt, 0);
+            if (remaining > 0) setTimeout(showPendingRolloverPrompt, 0);
         }
 
         function resolveWeekRollover(rollover, destination) {
@@ -9763,6 +9947,9 @@
                 nextWeek.maxPersonal += rollover.amount;
                 nextWeek.carriedOver = toIntegerAmount(nextWeek.carriedOver) + rollover.amount;
                 if (closedWeek) closedWeek.rolloverDestination = nextWeek.id;
+                if (nextWeek.id === budgetState.currentActiveWeekId) {
+                    armWeekTimer(nextWeek);
+                }
             } else if (destination === 'total-savings') {
                 budgetState.totalSavings += rollover.amount;
                 if (closedWeek) {
@@ -9817,7 +10004,11 @@
 
             showModal({
                 title: `Week ${rollover.fromWeekNumber} has ended!`,
-                desc: `Choose where to move the remaining ${formatIQD(rollover.amount)}. Week ${rollover.toWeekNumber} has already started with its designated weekly limit.`,
+                desc: `Choose where to move the remaining ${formatIQD(rollover.amount)}. ${
+                    isWeekTimerRunning(budgetState.weeks.find(week => week.id === rollover.toWeekId))
+                        ? `Week ${rollover.toWeekNumber} is already running.`
+                        : `Week ${rollover.toWeekNumber} is waiting for a budget before its timer starts.`
+                }`,
                 options,
                 callback: destination => resolveWeekRollover(rollover, destination)
             });
@@ -9827,17 +10018,80 @@
             const week = getActiveWeek();
             if (!week || week.isClosed) return;
             week.endDate = new Date().toISOString();
+            if (!week.timerStartedAt) week.timerStartedAt = week.endDate;
             expireActiveWeek(week, Date.now());
             updateUI();
         };
 
         window.fastForwardToWeekEnd = function () {
             const week = getActiveWeek();
-            if (!week || week.isClosed) return;
+            if (!week || week.isClosed || !isWeekTimerRunning(week)) {
+                showAppToast('Start the week timer by adding a budget first.');
+                return;
+            }
             const simulatedEnd = Date.now();
             week.endDate = new Date(simulatedEnd).toISOString();
             expireActiveWeek(week, simulatedEnd);
             updateUI();
+        };
+
+        window.startNewBudgetMonth = function () {
+            const leftover = (budgetState.weeks || []).reduce((sum, week) => {
+                if (!week || week.isClosed) return sum;
+                return sum + toIntegerAmount(week.personal) + toIntegerAmount(week.car);
+            }, 0);
+
+            showModal({
+                title: 'Start a new month?',
+                desc: leftover > 0
+                    ? `This archives the current month to History and resets weeks to Week 1. Leftover weekly cash (${formatIQD(leftover)}) will move to Total Savings. Savings boxes and debts stay.`
+                    : 'This archives the current month to History and resets weeks to Week 1. Savings boxes and debts stay. The new week timer stays paused until you add a budget.',
+                actionLabel: 'Start new month',
+                callback: confirmed => {
+                    if (!confirmed) return;
+                    if (!saveMonthlyArchiveFailsafe('Manual start new month')) return;
+
+                    const now = Date.now();
+                    if (leftover > 0) {
+                        budgetState.totalSavings = toIntegerAmount(budgetState.totalSavings) + leftover;
+                    }
+
+                    const archiveId = `${getMonthId(now)}-manual-${now}`;
+                    const archive = compileBudgetPeriodArchive(
+                        archiveId,
+                        [...(budgetState.transactions || [])],
+                        now
+                    );
+                    budgetState.archivedMonths = [
+                        ...(budgetState.archivedMonths || []).filter(month => month.id !== archiveId),
+                        archive
+                    ].sort((a, b) => String(b.createdAt || b.id).localeCompare(String(a.createdAt || a.id)));
+
+                    budgetState.transactions = [];
+                    budgetState.pendingRollovers = [];
+                    budgetState.weeks = createInitialWeeks(4, getInitialWeekStart()).map(week => ({
+                        ...week,
+                        personal: 0,
+                        car: 0,
+                        maxPersonal: 0,
+                        maxCar: 0,
+                        timerStartedAt: null
+                    }));
+                    budgetState.currentActiveWeekId = budgetState.weeks[0].id;
+                    budgetState.viewedWeekId = budgetState.weeks[0].id;
+                    budgetState.activeMonthId = getMonthId(now);
+                    budgetState.weeklyLimit = DEFAULT_WEEKLY_LIMIT;
+
+                    persistBudgetState();
+                    renderArchiveCards();
+                    updateUI();
+                    showAppToast(
+                        leftover > 0
+                            ? `New month started. ${formatIQD(leftover)} moved to Total Savings.`
+                            : 'New month started. Add a budget to begin Week 1.'
+                    );
+                }
+            });
         };
 
 
